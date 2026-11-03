@@ -697,6 +697,19 @@ public class EditorController {
         if (SyntaxConstants.SYNTAX_STYLE_PYTHON.equals(style)) return "black -q -";
         if (SyntaxConstants.SYNTAX_STYLE_JAVASCRIPT.equals(style)) return "prettier --parser babel";
         if (SyntaxConstants.SYNTAX_STYLE_TYPESCRIPT.equals(style)) return "prettier --parser typescript";
+        if (SyntaxConstants.SYNTAX_STYLE_MARKDOWN.equals(style)) return "prettier --parser markdown";
+        if (SyntaxConstants.SYNTAX_STYLE_YAML.equals(style)) return "prettier --parser yaml";
+        if (SyntaxConstants.SYNTAX_STYLE_LESS.equals(style)) return "prettier --parser less";
+        if (SyntaxConstants.SYNTAX_STYLE_UNIX_SHELL.equals(style)) return "shfmt -i 2 -";
+        if (SyntaxConstants.SYNTAX_STYLE_KOTLIN.equals(style)) return "ktlint --stdin";
+        if (SyntaxConstants.SYNTAX_STYLE_GROOVY.equals(style)) return "npm-groovy-lint --format -";
+        if (SyntaxConstants.SYNTAX_STYLE_RUBY.equals(style)) return "rubocop --autocorrect-all --stdin file.rb";
+        if (SyntaxConstants.SYNTAX_STYLE_PERL.equals(style)) return "perltidy -st";
+        if (SyntaxConstants.SYNTAX_STYLE_PHP.equals(style)) return "php-cs-fixer fix --using-cache=no -";
+        if (SyntaxConstants.SYNTAX_STYLE_LUA.equals(style)) return "stylua -";
+        if (SyntaxConstants.SYNTAX_STYLE_SQL.equals(style)) return "sqlfluff format --dialect ansi -";
+        if (SyntaxConstants.SYNTAX_STYLE_SCALA.equals(style)) return "scalafmt --stdin";
+        if (SyntaxConstants.SYNTAX_STYLE_DART.equals(style)) return "dart format --output show -";
         return null;
     }
 
