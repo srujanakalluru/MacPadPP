@@ -1633,10 +1633,19 @@ public class EditorController {
     public void revealInFinder() {
         Buffer b = current();
         if (b == null || b.getFile() == null) return;
+        File file = b.getFile().getAbsoluteFile();
         try {
-            new ProcessBuilder("/usr/bin/open", "-R", b.getFile().getAbsolutePath()).start();
-        } catch (IOException ignored) {
-            // ignore
+            if (Desktop.isDesktopSupported()
+                    && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE_FILE_DIR)) {
+                Desktop.getDesktop().browseFileDirectory(file);
+            } else {
+                new ProcessBuilder("open", "-R", file.getPath())
+                        .inheritIO().start();
+            }
+        } catch (IOException | UnsupportedOperationException e) {
+            JOptionPane.showMessageDialog(frame,
+                    "Could not reveal file:\n" + e.getMessage(),
+                    "Reveal in Finder", JOptionPane.ERROR_MESSAGE);
         }
     }
 
