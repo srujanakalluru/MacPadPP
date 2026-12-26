@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -65,7 +66,9 @@ public final class FileSearchService {
                         for (int i = 0; i < headLen; i++) {
                             if (head[i] == 0) return FileVisitResult.CONTINUE;
                         }
-                        try (BufferedReader br = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                        // InputStreamReader substitutes bad bytes; Files.newBufferedReader would abort the file.
+                        try (BufferedReader br = new BufferedReader(
+                                new InputStreamReader(Files.newInputStream(file), StandardCharsets.UTF_8))) {
                             String line;
                             int lineNum = 0;
                             while ((line = br.readLine()) != null && matches.size() <= MAX_MATCHES) {

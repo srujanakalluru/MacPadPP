@@ -1,8 +1,11 @@
 package com.sk.macpad.service;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Properties;
+import java.util.UUID;
 
 /**
  * Persistence of the editor session (open tabs, preferences) and per-document
@@ -49,8 +52,10 @@ public final class SessionService {
     }
 
     public static void save(Properties p) {
-        try (OutputStream os = new FileOutputStream(sessionFile())) {
-            p.store(os, "MacPad++");
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            p.store(bytes, "MacPad++");
+            writeAtomically(sessionFile(), bytes.toByteArray());
         } catch (IOException ignored) {
             // ignore
         }
@@ -60,12 +65,25 @@ public final class SessionService {
         return Integer.toHexString(file.getAbsolutePath().hashCode()) + ".bak";
     }
 
-    public static void writeBackup(String name, String text) {
+    public static String newBackupName() {
+        return UUID.randomUUID() + ".bak";
+    }
+
+    public static boolean writeBackup(String name, String text) {
         try {
-            Files.writeString(new File(backupDir(), name).toPath(), text);
-        } catch (IOException ignored) {
-            // ignore
+            writeAtomically(new File(backupDir(), name), text.getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException e) {
+            return false;
         }
+    }
+
+    /** A crash mid-write must leave the previous copy intact. */
+    private static void writeAtomically(File target, byte[] data) throws IOException {
+        File tmp = new File(target.getPath() + ".tmp");
+        Files.write(tmp.toPath(), data);
+        Files.move(tmp.toPath(), target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     public static String readBackup(String name) {

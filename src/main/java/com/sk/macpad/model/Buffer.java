@@ -34,6 +34,11 @@ public class Buffer {
     private long diskModified;
     @Setter
     private String title;
+    /** Stable for the buffer's lifetime, so closing other tabs never re-points a backup. */
+    @Setter
+    private String backupName;
+    @Setter
+    private boolean backupStale = true;
 
     public Buffer(String title, RSyntaxTextArea area) {
         this.title = title;

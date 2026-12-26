@@ -30,6 +30,8 @@ import java.awt.print.PrinterException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.List;
@@ -95,6 +97,7 @@ public class EditorController {
         Component comp = pane.getSelectedComponent();
         if (comp instanceof RTextScrollPane sp && sp.getTextArea() instanceof RSyntaxTextArea a) {
             focusedArea = a;
+            SwingUtilities.invokeLater(a::requestFocusInWindow);
         }
         updateStatus();
         Buffer c = current();
@@ -199,6 +202,7 @@ public class EditorController {
     }
 
     private void onEdit(Buffer b) {
+        b.setBackupStale(true);
         if (suppressDirty) return;
         if (!b.isDirty()) {
             b.setDirty(true);
@@ -235,6 +239,10 @@ public class EditorController {
         JTabbedPane pane = paneOf(b);
         int idx = pane.indexOfComponent(b.getScroll());
         if (idx >= 0) pane.setSelectedIndex(idx);
+        // Selecting an already-selected tab fires no change event, e.g. when the other view had focus.
+        focusedArea = b.getArea();
+        b.getArea().requestFocusInWindow();
+        updateStatus();
     }
 
     public void closeCurrent() {
@@ -246,8 +254,12 @@ public class EditorController {
         if (b.isDirty()) {
             int choice = JOptionPane.showConfirmDialog(frame, "Save changes to \"" + b.displayName() + "\"?",
                     APP, JOptionPane.YES_NO_CANCEL_OPTION);
-            if (choice == JOptionPane.CANCEL_OPTION) return;
-            if (choice == JOptionPane.YES_OPTION && !save(b, false)) return;
+            // Anything but an explicit No keeps the tab, including Esc and the dialog's close button.
+            if (choice == JOptionPane.YES_OPTION) {
+                if (!save(b, false)) return;
+            } else if (choice != JOptionPane.NO_OPTION) {
+                return;
+            }
         }
         if (!buffers.contains(b)) return;
         removeCloneTab(b);
@@ -257,7 +269,7 @@ public class EditorController {
         buffers.remove(b);
         areaToBuffer.remove(b.getArea());
         if (frame.secondaryTabs().getTabCount() == 0) frame.showSecondView(false);
-        if (b.getFile() != null) SessionService.deleteBackup(SessionService.backupNameFor(b.getFile()));
+        deleteBackup(b);
         if (buffers.isEmpty()) newBuffer();
         saveSession();
     }
@@ -400,28 +412,57 @@ public class EditorController {
 
     private boolean save(Buffer b, boolean saveAs) {
         if (b == null) return false;
-        File target = b.getFile();
+        File previous = b.getFile();
+        File target = previous;
         if (saveAs || target == null) {
             JFileChooser fc = new JFileChooser(currentDir());
             fc.setSelectedFile(target != null ? target : new File(currentDir(), b.getTitle() + ".txt"));
             if (fc.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) return false;
-            target = fc.getSelectedFile();
+            target = canonical(fc.getSelectedFile());
+            if (target.exists() && !target.equals(previous)
+                    && !confirm("\"" + target.getName() + "\" already exists. Replace it?")) return false;
+        } else if (changedOnDisk(b)
+                && !confirm("\"" + target.getName() + "\" was changed by another program. Overwrite it?")) {
+            return false;
+        }
+        String text = b.getArea().getText();
+        if (!b.getCharset().newEncoder().canEncode(text)) {
+            if (!confirm("Some characters can't be written as " + b.getCharset().name() + ". Save as UTF-8?")) {
+                return false;
+            }
+            b.setCharset(StandardCharsets.UTF_8);
         }
         try {
-            Files.write(target.toPath(), TextCodec.encode(b.getArea().getText(), b.getCharset(), b.isBom(), b.getEol()));
+            Files.write(target.toPath(), TextCodec.encode(text, b.getCharset(), b.isBom(), b.getEol()));
             b.setFile(target);
-            b.setSyntaxStyle(SyntaxResolver.forFileName(target.getName()));
+            // Saving in place must not undo a language picked by hand.
+            if (!target.equals(previous)) b.setSyntaxStyle(SyntaxResolver.forFileName(target.getName()));
             b.setDirty(false);
             b.setDiskModified(target.lastModified());
             refreshTitle(b);
             pushRecent(target.getAbsolutePath());
-            SessionService.deleteBackup(SessionService.backupNameFor(target));
+            deleteBackup(b);
             updateStatus();
             return true;
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(frame, "Save failed:\n" + ex.getMessage(), APP, JOptionPane.ERROR_MESSAGE);
             return false;
         }
+    }
+
+    private static boolean changedOnDisk(Buffer b) {
+        long modified = b.getFile().lastModified();
+        return modified != 0L && b.getDiskModified() != 0L && modified != b.getDiskModified();
+    }
+
+    private boolean confirm(String message) {
+        return JOptionPane.showConfirmDialog(frame, message, APP,
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.OK_OPTION;
+    }
+
+    private void deleteBackup(Buffer b) {
+        if (b.getBackupName() != null) SessionService.deleteBackup(b.getBackupName());
+        b.setBackupStale(true);
     }
 
     public void saveCurrent() {
@@ -436,7 +477,7 @@ public class EditorController {
 
     public void saveAll() {
         for (Buffer b : buffers) {
-            if (b.isDirty() || b.getFile() == null) save(b, false);
+            if (b.isDirty()) save(b, false);
         }
         saveSession();
     }
@@ -717,12 +758,17 @@ public class EditorController {
         ProcessBuilder pb = new ProcessBuilder("/bin/zsh", "-lc", cmdLine);
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
         Process p = pb.start();
-        try (java.io.OutputStream os = p.getOutputStream()) {
-            os.write(source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
+        // Feed stdin on another thread: a large document fills both pipes and would hang the app.
+        Thread.ofVirtual().start(() -> {
+            try (java.io.OutputStream os = p.getOutputStream()) {
+                os.write(source.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // the exit code reports the failure
+            }
+        });
         byte[] out = p.getInputStream().readAllBytes();
         if (p.waitFor() != 0) throw new RuntimeException("formatter exited non-zero");
-        return new String(out, java.nio.charset.StandardCharsets.UTF_8);
+        return new String(out, StandardCharsets.UTF_8);
     }
 
     public void undo() {
@@ -733,6 +779,18 @@ public class EditorController {
     public void redo() {
         Buffer b = current();
         if (b != null) b.getArea().redoLastAction();
+    }
+
+    public void cut() {
+        withArea(RSyntaxTextArea::cut);
+    }
+
+    public void copy() {
+        withArea(RSyntaxTextArea::copy);
+    }
+
+    public void paste() {
+        withArea(RSyntaxTextArea::paste);
     }
 
     public void selectAll() {
@@ -813,9 +871,9 @@ public class EditorController {
     }
 
     public void replaceNext(String query, boolean regex, boolean matchCase, boolean wholeWord, String replacement) {
-        Buffer b = current();
-        if (b == null || query.isEmpty()) return;
-        SearchEngine.replace(b.getArea(), context(query, regex, matchCase, wholeWord, true, replacement));
+        RSyntaxTextArea area = activeArea();
+        if (area == null || query.isEmpty()) return;
+        SearchEngine.replace(area, context(query, regex, matchCase, wholeWord, true, replacement));
     }
 
     public void replaceAll(String query, boolean regex, boolean matchCase, boolean wholeWord, String replacement) {
@@ -886,7 +944,23 @@ public class EditorController {
             JOptionPane.showMessageDialog(frame, "Bad regex: " + ex.getMessage());
             return;
         }
-        frame.showSearchResults(root, FileSearchService.search(root, pattern));
+        frame.setStatus("Searching " + root.getName() + "…");
+        new SwingWorker<List<FileSearchService.Match>, Void>() {
+            @Override
+            protected List<FileSearchService.Match> doInBackground() {
+                return FileSearchService.search(root, pattern);
+            }
+
+            @Override
+            protected void done() {
+                updateStatus();
+                try {
+                    frame.showSearchResults(root, get());
+                } catch (InterruptedException | java.util.concurrent.ExecutionException ex) {
+                    frame.setStatus("Search failed");
+                }
+            }
+        }.execute();
     }
 
     public void openAt(File file, int line) {
@@ -1073,6 +1147,8 @@ public class EditorController {
     public void quit() {
         saveSession();
         frame.dispose();
+        // The autosave timer and macOS handlers would otherwise leave a windowless app running.
+        System.exit(0);
     }
 
 
@@ -1083,6 +1159,7 @@ public class EditorController {
         p.setProperty("wrap", String.valueOf(wordWrap));
         p.setProperty("whitespace", String.valueOf(showWhitespace));
         p.setProperty("eolMarkers", String.valueOf(showEol));
+        p.setProperty("indentGuides", String.valueOf(indentGuides));
         int n = 0;
         for (Buffer b : buffers) {
             if (b.getFile() == null && !b.isDirty() && b.getArea().getDocument().getLength() == 0) continue;
@@ -1107,10 +1184,13 @@ public class EditorController {
         p.setProperty(pre + "bom", String.valueOf(b.isBom()));
         p.setProperty(pre + "dirty", String.valueOf(b.isDirty()));
         p.setProperty(pre + "title", b.getTitle());
+        p.setProperty(pre + "modified", String.valueOf(b.getDiskModified()));
         if (b.isDirty()) {
-            String name = b.getFile() != null ? SessionService.backupNameFor(b.getFile()) : ("untitled" + index + ".bak");
-            SessionService.writeBackup(name, b.getArea().getText());
-            if (b.getFile() == null) p.setProperty(pre + "backup", name);
+            if (b.getBackupName() == null) b.setBackupName(SessionService.newBackupName());
+            if (b.isBackupStale()) {
+                b.setBackupStale(!SessionService.writeBackup(b.getBackupName(), b.getArea().getText()));
+            }
+            p.setProperty(pre + "backup", b.getBackupName());
         }
     }
 
@@ -1122,10 +1202,8 @@ public class EditorController {
         wordWrap = Boolean.parseBoolean(p.getProperty("wrap", "false"));
         showWhitespace = Boolean.parseBoolean(p.getProperty("whitespace", "false"));
         showEol = Boolean.parseBoolean(p.getProperty("eolMarkers", "false"));
+        indentGuides = Boolean.parseBoolean(p.getProperty("indentGuides", "false"));
         frame.applyLookAndFeel(dark);
-        for (String r : p.getProperty("recent", "").split("\n")) {
-            if (!r.isBlank()) recent.addLast(r.trim());
-        }
         int count = Integer.parseInt(p.getProperty("count", "0"));
         for (int i = 0; i < count; i++) {
             try {
@@ -1133,6 +1211,11 @@ public class EditorController {
             } catch (IOException ignored) {
                 // ignore
             }
+        }
+        // Loaded after the tabs, whose reopening would otherwise reorder the list.
+        recent.clear();
+        for (String r : p.getProperty("recent", "").split("\n")) {
+            if (!r.isBlank()) recent.addLast(r.trim());
         }
         selectSavedTab(p);
     }
@@ -1142,41 +1225,53 @@ public class EditorController {
         boolean dirty = Boolean.parseBoolean(p.getProperty(pre + "dirty", "false"));
         String backup = p.getProperty(pre + "backup");
         Buffer restored = null;
-        if (dirty && backup != null) {
-            Buffer b = createBuffer(p.getProperty(pre + "title", "restored"));
-            String txt = SessionService.readBackup(backup);
-            setBufferText(b, txt != null ? txt : "");
-            b.setDirty(true);
-            refreshTitle(b);
-            restored = b;
+        if (dirty && path == null && backup != null) {
+            String title = p.getProperty(pre + "title", "restored");
+            restored = createBuffer(title);
+            reserveNewTitle(title);
+            restoreUnsaved(restored, p, pre, backup, SessionService.readBackup(backup));
         } else if (dirty && path != null) {
             File file = new File(path);
-            Buffer b = createBuffer(file.getName());
-            b.setFile(file);
-            b.setSyntaxStyle(SyntaxResolver.forFileName(file.getName()));
-            String txt = SessionService.readBackup(SessionService.backupNameFor(file));
-            setBufferText(b, txt != null ? txt : Files.readString(file.toPath()));
-            b.setDirty(true);
-            refreshTitle(b);
-            restored = b;
+            // Sessions written by earlier versions have no backup key for file tabs.
+            String name = backup != null ? backup : SessionService.backupNameFor(file);
+            String text = SessionService.readBackup(name);
+            if (text == null) text = TextCodec.decode(Files.readAllBytes(file.toPath())).text();
+            restored = createBuffer(file.getName());
+            restored.setFile(file);
+            restoreUnsaved(restored, p, pre, name, text);
         } else if (path != null && new File(path).isFile()) {
             openFile(new File(path));
             restored = current();
         }
-        if (restored != null) {
-            String savedSyntax = p.getProperty(pre + "syntax");
-            if (savedSyntax != null && !savedSyntax.isEmpty()) restored.setSyntaxStyle(savedSyntax);
-        }
-        restoreCaret(p, pre);
+        if (restored == null) return;
+        String savedSyntax = p.getProperty(pre + "syntax");
+        if (savedSyntax != null && !savedSyntax.isEmpty()) restored.setSyntaxStyle(savedSyntax);
+        restoreCaret(restored, p.getProperty(pre + "caret", "0"));
     }
 
-    private void restoreCaret(Properties p, String pre) {
-        Buffer cur = current();
-        if (cur == null) return;
+    private void restoreUnsaved(Buffer b, Properties p, String pre, String backup, String text) {
+        b.setBackupName(backup);
+        b.setCharset(Charset.forName(p.getProperty(pre + "charset", "UTF-8")));
+        b.setBom(Boolean.parseBoolean(p.getProperty(pre + "bom", "false")));
+        b.setEol(Eol.valueOf(p.getProperty(pre + "eol", "LF")));
+        b.setDiskModified(Long.parseLong(p.getProperty(pre + "modified", "0")));
+        setBufferText(b, text != null ? text : "");
+        // Otherwise the first Undo would empty the restored document.
+        b.getArea().discardAllEdits();
+        b.setDirty(true);
+        refreshTitle(b);
+    }
+
+    private void reserveNewTitle(String title) {
+        if (title.matches("new \\d{1,9}")) {
+            newCounter = Math.max(newCounter, Integer.parseInt(title.substring(4)) + 1);
+        }
+    }
+
+    private void restoreCaret(Buffer b, String caret) {
         try {
-            cur.getArea().setCaretPosition(Math.min(
-                    Integer.parseInt(p.getProperty(pre + "caret", "0")),
-                    cur.getArea().getDocument().getLength()));
+            b.getArea().setCaretPosition(Math.max(0, Math.min(
+                    Integer.parseInt(caret), b.getArea().getDocument().getLength())));
         } catch (NumberFormatException ignored) {
             // ignore
         }
@@ -1266,6 +1361,8 @@ public class EditorController {
             int line = area.getLineOfOffset(area.getCaretPosition());
             int start = area.getLineStartOffset(line);
             int end = area.getLineEndOffset(line);
+            // The last line has no newline of its own, so take the one before it.
+            if (line == area.getLineCount() - 1 && start > 0) start--;
             area.getDocument().remove(start, end - start);
         } catch (BadLocationException ignored) {
             // ignore
@@ -1277,11 +1374,16 @@ public class EditorController {
             int caretLine = area.getLineOfOffset(area.getCaretPosition());
             int target = caretLine + direction;
             if (target < 0 || target >= area.getLineCount()) return;
-            List<String> lines = new ArrayList<>(Arrays.asList(area.getText().split("\n", -1)));
-            if (caretLine >= lines.size() || target >= lines.size()) return;
-            lines.add(target, lines.remove(caretLine));
-            area.setText(String.join("\n", lines));
-            area.setCaretPosition(area.getLineStartOffset(target));
+            int column = area.getCaretPosition() - area.getLineStartOffset(caretLine);
+            int upper = Math.min(caretLine, target);
+            int start = area.getLineStartOffset(upper);
+            int middle = area.getLineStartOffset(upper + 1);
+            int end = area.getLineEndOffset(upper + 1);
+            String first = area.getText(start, middle - start - 1);
+            String second = area.getText(middle, end - middle);
+            String swapped = second.endsWith("\n") ? second + first + "\n" : second + "\n" + first;
+            area.replaceRange(swapped, start, end);
+            area.setCaretPosition(area.getLineStartOffset(target) + column);
         } catch (BadLocationException ignored) {
             // ignore
         }
@@ -1296,8 +1398,7 @@ public class EditorController {
             int start = area.getLineStartOffset(firstLine);
             int end = area.getLineEndOffset(lastLine);
             String joined = area.getText(start, end - start).replaceAll("\\s*\\n\\s*", " ").stripTrailing();
-            area.getDocument().remove(start, end - start);
-            area.getDocument().insertString(start, joined, null);
+            area.replaceRange(joined, start, end);
         } catch (BadLocationException ignored) {
             // ignore
         }
@@ -1322,8 +1423,7 @@ public class EditorController {
             if (lastLine < area.getLineCount() - 1) end--;
             List<String> lines = new ArrayList<>(Arrays.asList(area.getText(start, end - start).split("\n", -1)));
             String result = String.join("\n", op.apply(lines));
-            area.getDocument().remove(start, end - start);
-            area.getDocument().insertString(start, result, null);
+            area.replaceRange(result, start, end);
         } catch (BadLocationException ignored) {
             // ignore
         }
@@ -1340,10 +1440,20 @@ public class EditorController {
                 .collect(Collectors.joining("\n"));
     }
 
+    /** Keeps the caret on its line and column; a no-op edit must not dirty the document. */
     private void replacePreservingCaret(RSyntaxTextArea area, String newText) {
-        int caret = area.getCaretPosition();
-        area.setText(newText);
-        area.setCaretPosition(Math.min(caret, area.getDocument().getLength()));
+        if (newText.equals(area.getText())) return;
+        try {
+            int line = area.getCaretLineNumber();
+            int column = area.getCaretOffsetFromLineStart();
+            area.setText(newText);
+            line = Math.min(line, area.getLineCount() - 1);
+            int start = area.getLineStartOffset(line);
+            int end = area.getLineEndOffset(line) - (line < area.getLineCount() - 1 ? 1 : 0);
+            area.setCaretPosition(Math.min(start + column, end));
+        } catch (BadLocationException ignored) {
+            // ignore
+        }
     }
 
     // ---- view toggles ----
@@ -1472,7 +1582,7 @@ public class EditorController {
         String newName = input.toString().trim();
         if (newName.isEmpty() || newName.equals(file.getName())) return;
         File target = new File(file.getParentFile(), newName);
-        if (target.exists()) {
+        if (target.exists() && !newName.equalsIgnoreCase(file.getName())) {
             JOptionPane.showMessageDialog(frame, "A file named \"" + newName + "\" already exists.", APP, JOptionPane.ERROR_MESSAGE);
             return;
         }

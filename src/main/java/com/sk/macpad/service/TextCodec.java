@@ -2,6 +2,8 @@ package com.sk.macpad.service;
 
 import com.sk.macpad.model.Eol;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -113,29 +115,11 @@ public final class TextCodec {
     }
 
     private static boolean looksUtf8(byte[] b) {
-        int limit = Math.min(b.length, 65536);
-        int i = 0;
-        while (i < limit) {
-            int cont = continuationBytes(b[i] & 0xFF);
-            if (cont < 0 || !validContinuation(b, i, limit, cont)) return false;
-            i += cont + 1;
+        try {
+            StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b));
+            return true;
+        } catch (CharacterCodingException e) {
+            return false;
         }
-        return true;
-    }
-
-    private static int continuationBytes(int leadByte) {
-        if (leadByte < 0x80) return 0;
-        if (leadByte >= 0xC2 && leadByte <= 0xDF) return 1;
-        if (leadByte >= 0xE0 && leadByte <= 0xEF) return 2;
-        if (leadByte >= 0xF0 && leadByte <= 0xF4) return 3;
-        return -1;
-    }
-
-    private static boolean validContinuation(byte[] b, int start, int limit, int count) {
-        if (start + count >= limit) return false;
-        for (int k = 1; k <= count; k++) {
-            if ((b[start + k] & 0xC0) != 0x80) return false;
-        }
-        return true;
     }
 }

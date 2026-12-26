@@ -7,7 +7,6 @@ import com.sk.macpad.model.Eol;
 import com.sk.macpad.service.FileSearchService;
 import com.sk.macpad.service.SyntaxResolver;
 import com.sk.macpad.service.TextCodec;
-import org.fife.ui.rtextarea.RTextArea;
 
 import javax.swing.*;
 import java.awt.*;
@@ -523,9 +522,9 @@ public class MainFrame extends JFrame {
         edit.add(item("Undo", 'Z', mask, e -> controller.undo()));
         edit.add(item("Redo", 'Z', mask | shift, e -> controller.redo()));
         edit.addSeparator();
-        edit.add(actionItem("Cut", 'X', mask, RTextArea.getAction(RTextArea.CUT_ACTION)));
-        edit.add(actionItem("Copy", 'C', mask, RTextArea.getAction(RTextArea.COPY_ACTION)));
-        edit.add(actionItem("Paste", 'V', mask, RTextArea.getAction(RTextArea.PASTE_ACTION)));
+        edit.add(item("Cut", 'X', mask, e -> controller.cut()));
+        edit.add(item("Copy", 'C', mask, e -> controller.copy()));
+        edit.add(item("Paste", 'V', mask, e -> controller.paste()));
         edit.add(item("Select All", 'A', mask, e -> controller.selectAll()));
         edit.addSeparator();
 
@@ -680,13 +679,6 @@ public class MainFrame extends JFrame {
     private JCheckBoxMenuItem checkItem(String label, boolean selected, ActionListener a) {
         JCheckBoxMenuItem mi = new JCheckBoxMenuItem(label, selected);
         mi.addActionListener(a);
-        return mi;
-    }
-
-    private JMenuItem actionItem(String label, char key, int mask, Action a) {
-        JMenuItem mi = new JMenuItem(a);
-        mi.setText(label);
-        mi.setAccelerator(KeyStroke.getKeyStroke(key, mask));
         return mi;
     }
 }
