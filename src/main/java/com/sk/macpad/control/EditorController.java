@@ -161,8 +161,8 @@ public class EditorController {
         area.setBracketMatchingEnabled(true);
         area.setAnimateBracketMatching(true);
         area.setFont(editorFont(fontSize));
-        // Breathing room around the glyphs — matches the Xcode / Notes gutter inset.
-        area.setMargin(new Insets(10, 14, 10, 14));
+        // A wider left inset reads as a leading space; keep just enough to show the caret.
+        area.setMargin(new Insets(10, 2, 10, 14));
         applyThemeTo(area);
         area.addFocusListener(new FocusAdapter() {
             @Override
