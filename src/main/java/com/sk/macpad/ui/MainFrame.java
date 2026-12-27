@@ -41,13 +41,8 @@ public class MainFrame extends JFrame {
         setSize(1150, 780);
         setLocationRelativeTo(null);
 
-        // Apple-style unified window chrome: toolbar area blends into the title bar
-        // and traffic lights overlay the content, matching native macOS apps.
-        JRootPane root = getRootPane();
-        root.putClientProperty("apple.awt.fullscreenable", Boolean.TRUE);
-        root.putClientProperty("apple.awt.transparentTitleBar", Boolean.TRUE);
-        root.putClientProperty("apple.awt.windowTitleVisible", Boolean.FALSE);
-        root.putClientProperty("JRootPane.titleBarBackground", UIManager.getColor("TitlePane.background"));
+        // The title bar stays native: hiding its title or making it transparent breaks double-click zoom.
+        getRootPane().putClientProperty("apple.awt.fullscreenable", Boolean.TRUE);
 
         styleTabs(tabs);
         styleTabs(secondaryTabs);
