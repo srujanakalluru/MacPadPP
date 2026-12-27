@@ -1,5 +1,6 @@
 package com.sk.macpad.model;
 
+import com.sk.macpad.ui.EditorView;
 import lombok.Getter;
 import lombok.Setter;
 import org.fife.ui.rsyntaxtextarea.RSyntaxTextArea;
@@ -18,6 +19,7 @@ public class Buffer {
 
     private final RSyntaxTextArea area;
     private final RTextScrollPane scroll;
+    private final EditorView view;
 
     @Setter
     private File file;
@@ -44,6 +46,7 @@ public class Buffer {
         this.title = title;
         this.area = area;
         this.scroll = new RTextScrollPane(area);
+        this.view = new EditorView(scroll);
     }
 
     public void setSyntaxStyle(String syntaxStyle) {

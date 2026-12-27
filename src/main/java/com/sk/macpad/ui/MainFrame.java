@@ -1,5 +1,6 @@
 package com.sk.macpad.ui;
 
+import com.formdev.flatlaf.FlatLaf;
 import com.formdev.flatlaf.themes.FlatMacDarkLaf;
 import com.formdev.flatlaf.themes.FlatMacLightLaf;
 import com.sk.macpad.control.EditorController;
@@ -20,6 +21,8 @@ import java.awt.event.*;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The Swing view: window, tab pane, status bar, menus and dialogs. All behaviour
@@ -27,16 +30,22 @@ import java.util.List;
  */
 public class MainFrame extends JFrame {
 
+    // Runs before the field initializers below, so every component is created with the theme installed.
+    {
+        applyLookAndFeel(false);
+    }
+
     private final JTabbedPane tabs = new JTabbedPane();
     private final JTabbedPane secondaryTabs = new JTabbedPane();
     private final JSplitPane viewSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tabs, secondaryTabs);
-    private Component center;
-    private final JLabel status = new JLabel(" ");
+    private final JPanel editors = new JPanel(new BorderLayout());
+    private final JPanel body = new JPanel(new BorderLayout());
+    private StatusBar status;
+    private FindBar findBar;
     private EditorController controller;
 
     public MainFrame() {
         super("MacPad++");
-        applyLookAndFeel(false);
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         setSize(1150, 780);
         setLocationRelativeTo(null);
@@ -49,29 +58,28 @@ public class MainFrame extends JFrame {
         viewSplit.setResizeWeight(0.5);
         viewSplit.setBorder(BorderFactory.createEmptyBorder());
         viewSplit.setDividerSize(1);
-        center = tabs;
-        add(center, BorderLayout.CENTER);
-
-        status.setFont(status.getFont().deriveFont(Font.PLAIN, 11f));
-        status.setForeground(UIManager.getColor("Label.disabledForeground"));
-        status.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, UIManager.getColor("Separator.foreground")),
-                BorderFactory.createEmptyBorder(6, 14, 6, 14)));
-        add(status, BorderLayout.SOUTH);
+        editors.add(tabs);
+        body.add(editors);
+        add(body, BorderLayout.CENTER);
     }
 
-    /** Flat, underlined tab style — the macOS Safari / Xcode treatment. */
+    /** Card tabs: the selected document joins the editor below it. */
     private static void styleTabs(JTabbedPane pane) {
         pane.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
-        pane.putClientProperty("JTabbedPane.tabType", "underlined");
+        pane.putClientProperty("JTabbedPane.tabType", "card");
         pane.putClientProperty("JTabbedPane.showTabSeparators", Boolean.FALSE);
-        pane.putClientProperty("JTabbedPane.tabsOverlapBorder", Boolean.TRUE);
         pane.putClientProperty("JTabbedPane.hasFullBorder", Boolean.FALSE);
         pane.putClientProperty("JTabbedPane.tabHeight", 32);
     }
 
     public void setController(EditorController controller) {
         this.controller = controller;
+        status = new StatusBar(controller);
+        add(status, BorderLayout.SOUTH);
+        findBar = new FindBar(controller, this::closeFindBar);
+        JPanel newTab = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 4));
+        newTab.add(Widgets.quietButton("+", "New tab", e -> controller.newBuffer()));
+        tabs.putClientProperty("JTabbedPane.trailingComponent", newTab);
         setJMenuBar(buildMenuBar());
         addWindowListener(new WindowAdapter() {
             @Override
@@ -115,29 +123,88 @@ public class MainFrame extends JFrame {
     }
 
     public void showSecondView(boolean show) {
-        remove(center);
+        editors.removeAll();
         if (show) {
             viewSplit.setLeftComponent(tabs);
             viewSplit.setRightComponent(secondaryTabs);
-            center = viewSplit;
+            editors.add(viewSplit);
         } else {
-            center = tabs;
+            editors.add(tabs);
         }
-        add(center, BorderLayout.CENTER);
-        revalidate();
-        repaint();
+        editors.revalidate();
+        editors.repaint();
         if (show) SwingUtilities.invokeLater(() -> viewSplit.setDividerLocation(0.5));
     }
 
     public void setStatus(String text) {
-        status.setText(text);
+        status.setMessage(text);
+    }
+
+    public void showDocumentSettings(String language, String encoding, String eol, boolean spaces) {
+        status.showDocument(language, encoding, eol, spaces);
+    }
+
+    // ---- find bar ----
+    public void showFindBar(boolean replace) {
+        EditorView view = controller.currentView();
+        if (view == null) return;
+        String seed = controller.searchSeed();
+        attachFindBar(view);
+        findBar.open(replace, seed);
+    }
+
+    /** The bar follows the document being edited, so it always searches what is in front. */
+    public void moveFindBar(EditorView view) {
+        if (findBar == null || findBar.getParent() == null || findBar.getParent() == view) return;
+        attachFindBar(view);
+        findBar.refresh();
+    }
+
+    public void showFindResult(String text) {
+        if (findBar.getParent() != null) findBar.showResult(text);
+    }
+
+    private void attachFindBar(EditorView view) {
+        detachFindBar();
+        view.add(findBar, BorderLayout.NORTH);
+        view.registerKeyboardAction(e -> closeFindBar(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        view.revalidate();
+    }
+
+    private void detachFindBar() {
+        if (findBar.getParent() instanceof EditorView old) {
+            controller.clearMarks(old.area());
+            old.unregisterKeyboardAction(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0));
+            old.remove(findBar);
+            old.revalidate();
+            old.repaint();
+        }
+    }
+
+    private void closeFindBar() {
+        if (findBar.getParent() instanceof EditorView view) {
+            detachFindBar();
+            view.area().requestFocusInWindow();
+        }
     }
 
     public void applyLookAndFeel(boolean dark) {
         try {
+            FlatLaf.setGlobalExtraDefaults(dark
+                    ? Map.of("@accentColor", "#4C9DF3")
+                    : Map.of("@accentColor", "#0A63CE",
+                            "TabbedPane.background", "#F5F6F8",
+                            "TabbedPane.selectedBackground", "#FFFFFF",
+                            "ToggleButton.selectedBackground", "#DCEAFB",
+                            "ToggleButton.selectedForeground", "#0A63CE"));
             UIManager.setLookAndFeel(dark ? new FlatMacDarkLaf() : new FlatMacLightLaf());
             installAppleDefaults();
             SwingUtilities.updateComponentTreeUI(this);
+            // Hidden parts are outside the window's component tree. All are null during construction.
+            for (JComponent hidden : new JComponent[]{findBar, secondaryTabs, viewSplit}) {
+                if (hidden != null && hidden.getParent() == null) SwingUtilities.updateComponentTreeUI(hidden);
+            }
         } catch (UnsupportedLookAndFeelException ignored) {
             // ignore
         }
@@ -175,25 +242,25 @@ public class MainFrame extends JFrame {
         UIManager.put("MenuItem.selectionArc", 6);
     }
 
-    public void showSearchResults(File root, List<FileSearchService.Match> matches) {
-        DefaultListModel<FileSearchService.Match> model = new DefaultListModel<>();
-        matches.forEach(model::addElement);
-        JList<FileSearchService.Match> list = new JList<>(model);
-        list.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                if (e.getClickCount() == 2) {
-                    FileSearchService.Match m = list.getSelectedValue();
-                    if (m != null) controller.openAt(m.file(), m.line());
-                }
-            }
-        });
-        JDialog dialog = new JDialog(this, matches.size() + " matches in " + root.getName(), false);
-        closeOnEscape(dialog);
-        dialog.add(new JScrollPane(list));
-        dialog.setSize(700, 420);
-        dialog.setLocationRelativeTo(this);
-        dialog.setVisible(true);
+    public void showSearchResults(File root, Pattern pattern, List<FileSearchService.Match> matches,
+                                  Runnable searchAgain) {
+        SearchResultsPanel results = new SearchResultsPanel(root, pattern, matches,
+                m -> controller.openAt(m.file(), m.line()), searchAgain, this::closeSearchResults);
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, editors, results);
+        split.setBorder(BorderFactory.createEmptyBorder());
+        split.setDividerSize(3);
+        split.setResizeWeight(1);
+        body.removeAll();
+        body.add(split);
+        body.revalidate();
+        SwingUtilities.invokeLater(() -> split.setDividerLocation(0.6));
+    }
+
+    private void closeSearchResults() {
+        body.removeAll();
+        body.add(editors);
+        body.revalidate();
+        body.repaint();
     }
 
     // ---- tab context menu ----
@@ -215,120 +282,6 @@ public class MainFrame extends JFrame {
         popup.add(item("Copy Path", ev -> controller.copyPath()));
         popup.add(item("Reveal in Finder", ev -> controller.revealInFinder()));
         popup.show(tabs, e.getX(), e.getY());
-    }
-
-    // ---- find / replace ----
-    private void showFindDialog(boolean replace) {
-        JDialog dialog = new JDialog(this, replace ? "Replace" : "Find", false);
-        closeOnEscape(dialog);
-        JPanel panel = new JPanel(new GridBagLayout());
-        GridBagConstraints c = new GridBagConstraints();
-        c.insets = new Insets(4, 6, 4, 6);
-        c.fill = GridBagConstraints.HORIZONTAL;
-
-        JTextField find = new JTextField(28);
-        find.setText(controller.searchSeed());
-        JTextField repl = new JTextField(28);
-        JCheckBox matchCase = new JCheckBox("Match case");
-        JCheckBox whole = new JCheckBox("Whole word");
-        JCheckBox regex = new JCheckBox("Regex");
-        JCheckBox extended = new JCheckBox("Extended (\\n, \\t)");
-        JCheckBox searchUp = new JCheckBox("Search up");
-
-        c.gridx = 0;
-        c.gridy = 0;
-        panel.add(new JLabel("Find:"), c);
-        c.gridx = 1;
-        c.gridy = 0;
-        panel.add(find, c);
-        if (replace) {
-            c.gridx = 0;
-            c.gridy = 1;
-            panel.add(new JLabel("Replace:"), c);
-            c.gridx = 1;
-            c.gridy = 1;
-            panel.add(repl, c);
-        }
-        JPanel opts = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        opts.add(matchCase);
-        opts.add(whole);
-        opts.add(regex);
-        opts.add(extended);
-        opts.add(searchUp);
-        c.gridx = 0;
-        c.gridy = 2;
-        c.gridwidth = 2;
-        panel.add(opts, c);
-
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        JButton findNext = new JButton("Find Next");
-        JButton count = new JButton("Count");
-        JButton markAll = new JButton("Mark All");
-        JButton clearMarks = new JButton("Clear Marks");
-        buttons.add(count);
-        buttons.add(markAll);
-        buttons.add(clearMarks);
-        buttons.add(findNext);
-        findNext.addActionListener(e -> controller.find(query(find, extended, regex),
-                regex.isSelected(), matchCase.isSelected(), whole.isSelected(), !searchUp.isSelected()));
-        find.addActionListener(e -> controller.find(query(find, extended, regex),
-                regex.isSelected(), matchCase.isSelected(), whole.isSelected(), !searchUp.isSelected()));
-        count.addActionListener(e -> controller.markAll(query(find, extended, regex),
-                regex.isSelected(), matchCase.isSelected(), whole.isSelected()));
-        markAll.addActionListener(e -> controller.markAll(query(find, extended, regex),
-                regex.isSelected(), matchCase.isSelected(), whole.isSelected()));
-        clearMarks.addActionListener(e -> controller.clearMarks());
-        if (replace) {
-            JButton replaceOne = new JButton("Replace");
-            JButton replaceAll = new JButton("Replace All");
-            JButton replaceAllDocs = new JButton("Replace All in All Docs");
-            buttons.add(replaceOne);
-            buttons.add(replaceAll);
-            buttons.add(replaceAllDocs);
-            replaceOne.addActionListener(e -> controller.replaceNext(query(find, extended, regex),
-                    regex.isSelected(), matchCase.isSelected(), whole.isSelected(), query(repl, extended, regex)));
-            replaceAll.addActionListener(e -> controller.replaceAll(query(find, extended, regex),
-                    regex.isSelected(), matchCase.isSelected(), whole.isSelected(), query(repl, extended, regex)));
-            replaceAllDocs.addActionListener(e -> controller.replaceAllInAll(query(find, extended, regex),
-                    regex.isSelected(), matchCase.isSelected(), whole.isSelected(), query(repl, extended, regex)));
-        }
-        c.gridx = 0;
-        c.gridy = 3;
-        c.gridwidth = 2;
-        panel.add(buttons, c);
-
-        dialog.setContentPane(panel);
-        dialog.pack();
-        dialog.setLocationRelativeTo(this);
-        dialog.setVisible(true);
-    }
-
-    private String query(JTextField field, JCheckBox extended, JCheckBox regex) {
-        String s = field.getText();
-        return (extended.isSelected() && !regex.isSelected()) ? unescape(s) : s;
-    }
-
-    private String unescape(String s) {
-        StringBuilder out = new StringBuilder();
-        int i = 0;
-        while (i < s.length()) {
-            char ch = s.charAt(i);
-            if (ch == '\\' && i + 1 < s.length()) {
-                char next = s.charAt(i + 1);
-                switch (next) {
-                    case 'n' -> out.append('\n');
-                    case 't' -> out.append('\t');
-                    case 'r' -> out.append('\r');
-                    case '\\' -> out.append('\\');
-                    default -> out.append('\\').append(next);
-                }
-                i += 2;
-            } else {
-                out.append(ch);
-                i++;
-            }
-        }
-        return out.toString();
     }
 
     private record ActionEntry(String name, String shortcut, Runnable action) {}
@@ -373,8 +326,8 @@ public class MainFrame extends JFrame {
                 new ActionEntry("Reformat", "Opt Cmd L", controller::reformat),
                 new ActionEntry("Java Wrap", "", controller::javaWrap),
                 sep,
-                new ActionEntry("Find…", "Cmd F", () -> showFindDialog(false)),
-                new ActionEntry("Replace…", "Shift Cmd F", () -> showFindDialog(true)),
+                new ActionEntry("Find…", "Cmd F", () -> showFindBar(false)),
+                new ActionEntry("Replace…", "Shift Cmd F", () -> showFindBar(true)),
                 new ActionEntry("Find in Files…", "", controller::findInFiles),
                 new ActionEntry("Go to Line…", "Cmd L", controller::goToLine),
                 new ActionEntry("Go to Matching Bracket", "Cmd B", controller::goToMatchingBracket),
@@ -422,46 +375,70 @@ public class MainFrame extends JFrame {
         JDialog dialog = new JDialog(this, "Preferences", false);
         closeOnEscape(dialog);
         JPanel panel = new JPanel(new GridBagLayout());
-        panel.setBorder(BorderFactory.createEmptyBorder(12, 16, 12, 16));
-        GridBagConstraints c = new GridBagConstraints();
-        c.gridx = 0;
-        c.anchor = GridBagConstraints.WEST;
-        c.insets = new Insets(3, 0, 3, 0);
+        panel.setBorder(BorderFactory.createEmptyBorder(18, 24, 18, 24));
 
-        JCheckBox darkBox = new JCheckBox("Dark theme", controller.isDark());
-        darkBox.addActionListener(e -> controller.toggleTheme());
-        JCheckBox wrapBox = new JCheckBox("Word wrap", controller.isWrap());
-        wrapBox.addActionListener(e -> controller.toggleWrap());
-        JCheckBox wsBox = new JCheckBox("Show whitespace", controller.isShowWhitespace());
-        wsBox.addActionListener(e -> controller.toggleWhitespace());
-        JCheckBox eolBox = new JCheckBox("Show end of line", controller.isShowEol());
-        eolBox.addActionListener(e -> controller.toggleEol());
-        JCheckBox guidesBox = new JCheckBox("Show indent guides", controller.isIndentGuides());
-        guidesBox.addActionListener(e -> controller.toggleIndentGuides());
+        JSpinner fontSize = new JSpinner(new SpinnerNumberModel(controller.fontSize(), 8, 40, 1));
+        JLabel preview = new JLabel("return orders.size();");
+        preview.setFont(controller.editorFont());
+        preview.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Widgets.separator()),
+                BorderFactory.createEmptyBorder(8, 12, 8, 12)));
+        fontSize.addChangeListener(e -> {
+            controller.setFontSize((Integer) fontSize.getValue());
+            preview.setFont(controller.editorFont());
+            dialog.pack();
+        });
+        JPanel fontRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        JLabel fontLabel = new JLabel("Font size  ");
+        fontLabel.setLabelFor(fontSize);
+        fontRow.add(fontLabel);
+        fontRow.add(fontSize);
 
-        JPanel fontRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        JSpinner fontSpinner = new JSpinner(new SpinnerNumberModel(controller.fontSize(), 8, 40, 1));
-        fontSpinner.addChangeListener(e -> controller.setFontSize((Integer) fontSpinner.getValue()));
-        fontRow.add(new JLabel("Font size:"));
-        fontRow.add(fontSpinner);
-
-        c.gridy = 0;
-        panel.add(darkBox, c);
-        c.gridy = 1;
-        panel.add(wrapBox, c);
-        c.gridy = 2;
-        panel.add(wsBox, c);
-        c.gridy = 3;
-        panel.add(eolBox, c);
-        c.gridy = 4;
-        panel.add(guidesBox, c);
-        c.gridy = 5;
-        panel.add(fontRow, c);
+        int row = 0;
+        addRow(panel, row++, "Text", fontRow);
+        addRow(panel, row++, "", preview);
+        addRow(panel, row++, "", option("Wrap long lines", "Lines break at the window edge.",
+                controller.isWrap(), controller::toggleWrap));
+        addRow(panel, row++, "Show", option("Whitespace", "Spaces and tabs appear as faint marks.",
+                controller.isShowWhitespace(), controller::toggleWhitespace));
+        addRow(panel, row++, "", option("End of line", "A mark appears where each line ends.",
+                controller.isShowEol(), controller::toggleEol));
+        addRow(panel, row++, "", option("Indent guides", "Vertical lines connect each indent level.",
+                controller.isIndentGuides(), controller::toggleIndentGuides));
+        addRow(panel, row, "Theme", option("Dark theme", "The window and editor use dark colors.",
+                controller.isDark(), controller::toggleTheme));
 
         dialog.setContentPane(panel);
         dialog.pack();
         dialog.setLocationRelativeTo(this);
         dialog.setVisible(true);
+    }
+
+    private static void addRow(JPanel panel, int row, String heading, JComponent content) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = row;
+        c.anchor = GridBagConstraints.NORTHEAST;
+        c.insets = new Insets(row > 0 && !heading.isEmpty() ? 18 : 6, 0, 0, 16);
+        JLabel label = new JLabel(heading);
+        label.setFont(label.getFont().deriveFont(Font.BOLD));
+        panel.add(label, c);
+        c.anchor = GridBagConstraints.NORTHWEST;
+        c.insets.right = 0;
+        panel.add(content, c);
+    }
+
+    private static JComponent option(String name, String description, boolean selected, Runnable toggle) {
+        JCheckBox box = new JCheckBox(name, selected);
+        box.addActionListener(e -> toggle.run());
+        box.getAccessibleContext().setAccessibleDescription(description);
+        JLabel note = new JLabel(description);
+        // Quieter than the setting's name, but still 4.5:1 against either theme.
+        note.putClientProperty("FlatLaf.style", "font: -2; foreground: fade($Label.foreground, 75%)");
+        note.setBorder(BorderFactory.createEmptyBorder(0, 24, 0, 0));
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.add(box, BorderLayout.NORTH);
+        panel.add(note, BorderLayout.SOUTH);
+        return panel;
     }
 
     // ---- menus ----
@@ -555,8 +532,8 @@ public class MainFrame extends JFrame {
 
     private JMenu searchMenu(int mask, int shift) {
         JMenu search = new JMenu("Search");
-        search.add(item("Find…", 'F', mask, e -> showFindDialog(false)));
-        search.add(item("Replace…", 'F', mask | shift, e -> showFindDialog(true)));
+        search.add(item("Find…", 'F', mask, e -> showFindBar(false)));
+        search.add(item("Replace…", 'F', mask | shift, e -> showFindBar(true)));
         search.add(item("Find Next", 'G', mask, e -> controller.findNext()));
         search.add(item("Find Previous", 'G', mask | shift, e -> controller.findPrevious()));
         search.add(item("Use Selection for Find", 'E', mask, e -> controller.useSelectionForFind()));

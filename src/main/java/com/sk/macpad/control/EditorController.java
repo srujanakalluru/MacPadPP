@@ -7,11 +7,16 @@ import com.sk.macpad.service.FileSearchService;
 import com.sk.macpad.service.SessionService;
 import com.sk.macpad.service.SyntaxResolver;
 import com.sk.macpad.service.TextCodec;
+import com.sk.macpad.ui.EditorView;
 import com.sk.macpad.ui.MainFrame;
+import com.sk.macpad.ui.Widgets;
+import org.fife.ui.rsyntaxtextarea.DocumentRange;
 import org.fife.ui.rsyntaxtextarea.RSyntaxDocument;
 import org.fife.ui.rsyntaxtextarea.RSyntaxTextArea;
 import org.fife.ui.rsyntaxtextarea.RSyntaxTextAreaEditorKit;
 import org.fife.ui.rsyntaxtextarea.SyntaxConstants;
+import org.fife.ui.rsyntaxtextarea.SyntaxScheme;
+import org.fife.ui.rsyntaxtextarea.TokenTypes;
 import org.fife.ui.rsyntaxtextarea.Theme;
 import org.fife.ui.rtextarea.*;
 
@@ -20,6 +25,7 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileSystemView;
 import javax.swing.text.BadLocationException;
+import javax.swing.text.JTextComponent;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
@@ -39,6 +45,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
 /**
@@ -95,9 +102,10 @@ public class EditorController {
 
     private void onTabChanged(JTabbedPane pane) {
         Component comp = pane.getSelectedComponent();
-        if (comp instanceof RTextScrollPane sp && sp.getTextArea() instanceof RSyntaxTextArea a) {
-            focusedArea = a;
-            SwingUtilities.invokeLater(a::requestFocusInWindow);
+        if (comp instanceof EditorView view) {
+            focusedArea = view.area();
+            frame.moveFindBar(view);
+            SwingUtilities.invokeLater(view.area()::requestFocusInWindow);
         }
         updateStatus();
         Buffer c = current();
@@ -130,16 +138,15 @@ public class EditorController {
             Buffer b = areaToBuffer.get(focusedArea);
             if (b != null) return b;
         }
-        if (frame.tabs().getSelectedComponent() instanceof RTextScrollPane sp
-                && sp.getTextArea() instanceof RSyntaxTextArea a) {
-            Buffer b = areaToBuffer.get(a);
+        if (frame.tabs().getSelectedComponent() instanceof EditorView view) {
+            Buffer b = areaToBuffer.get(view.area());
             if (b != null) return b;
         }
         return buffers.isEmpty() ? null : buffers.get(0);
     }
 
     private JTabbedPane paneOf(Buffer b) {
-        return frame.secondaryTabs().indexOfComponent(b.getScroll()) >= 0 ? frame.secondaryTabs() : frame.tabs();
+        return frame.secondaryTabs().indexOfComponent(b.getView()) >= 0 ? frame.secondaryTabs() : frame.tabs();
     }
 
     public Buffer newBuffer() {
@@ -184,8 +191,8 @@ public class EditorController {
         areaToBuffer.put(area, b);
         enableBookmarks(b.getScroll());
         JTabbedPane tabs = frame.tabs();
-        tabs.addTab(title, b.getScroll());
-        tabs.setTabComponentAt(tabs.indexOfComponent(b.getScroll()), tabComponent(b));
+        tabs.addTab(title, b.getView());
+        tabs.setTabComponentAt(tabs.indexOfComponent(b.getView()), tabComponent(b));
         area.getDocument().addDocumentListener(new DocumentListener() {
             public void insertUpdate(DocumentEvent e) {
                 onEdit(b);
@@ -237,10 +244,11 @@ public class EditorController {
 
     private void selectBuffer(Buffer b) {
         JTabbedPane pane = paneOf(b);
-        int idx = pane.indexOfComponent(b.getScroll());
+        int idx = pane.indexOfComponent(b.getView());
         if (idx >= 0) pane.setSelectedIndex(idx);
         // Selecting an already-selected tab fires no change event, e.g. when the other view had focus.
         focusedArea = b.getArea();
+        frame.moveFindBar(b.getView());
         b.getArea().requestFocusInWindow();
         updateStatus();
     }
@@ -264,7 +272,7 @@ public class EditorController {
         if (!buffers.contains(b)) return;
         removeCloneTab(b);
         JTabbedPane pane = paneOf(b);
-        int idx = pane.indexOfComponent(b.getScroll());
+        int idx = pane.indexOfComponent(b.getView());
         if (idx >= 0) pane.remove(idx);
         buffers.remove(b);
         areaToBuffer.remove(b.getArea());
@@ -303,7 +311,7 @@ public class EditorController {
         List<Buffer> targets = new ArrayList<>();
         for (Buffer b : buffers) {
             if (paneOf(b) != pane) continue;
-            int idx = pane.indexOfComponent(b.getScroll());
+            int idx = pane.indexOfComponent(b.getView());
             if (idx < 0) continue;
             if (right ? idx > curIdx : idx < curIdx) targets.add(b);
         }
@@ -381,6 +389,7 @@ public class EditorController {
             b.setEol(d.eol());
             b.setSyntaxStyle(SyntaxResolver.forFileName(f.getName()));
             setBufferText(b, d.text());
+            b.getArea().setTabsEmulated(indentedWithSpaces(d.text()));
             b.getArea().setCaretPosition(0);
             b.getArea().discardAllEdits();
             b.setDirty(false);
@@ -782,20 +791,25 @@ public class EditorController {
     }
 
     public void cut() {
-        withArea(RSyntaxTextArea::cut);
+        withText(JTextComponent::cut);
     }
 
     public void copy() {
-        withArea(RSyntaxTextArea::copy);
+        withText(JTextComponent::copy);
     }
 
     public void paste() {
-        withArea(RSyntaxTextArea::paste);
+        withText(JTextComponent::paste);
     }
 
     public void selectAll() {
-        Buffer b = current();
-        if (b != null) b.getArea().selectAll();
+        withText(JTextComponent::selectAll);
+    }
+
+    private void withText(Consumer<JTextComponent> op) {
+        Component owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        JTextComponent target = owner instanceof JTextComponent text ? text : activeArea();
+        if (target != null) op.accept(target);
     }
 
     public void toggleComment() {
@@ -820,13 +834,46 @@ public class EditorController {
         if (sel != null) b.getArea().replaceSelection(fn.apply(sel));
     }
 
-    public boolean find(String query, boolean regex, boolean matchCase, boolean wholeWord, boolean forward) {
+    /** Selects the next match and reports its place among all matches, as in "2 of 5". */
+    public String find(String query, boolean regex, boolean matchCase, boolean wholeWord, boolean forward) {
         RSyntaxTextArea area = activeArea();
-        if (area == null || query.isEmpty()) return false;
+        if (area == null || query.isEmpty()) return " ";
+        if (regex && !isValidRegex(query)) return "Invalid regex";
         rememberSearch(query, regex, matchCase, wholeWord);
         SearchResult r = SearchEngine.find(area, context(query, regex, matchCase, wholeWord, forward, null));
-        if (!r.wasFound()) frame.setStatus("Not found: " + query);
-        return r.wasFound();
+        if (!r.wasFound()) return "Not found";
+        List<DocumentRange> marks = area.getMarkAllHighlightRanges();
+        for (int i = 0; i < marks.size(); i++) {
+            if (marks.get(i).getStartOffset() == area.getSelectionStart()) {
+                return (i + 1) + " of " + marks.size();
+            }
+        }
+        return matchCount(marks.size());
+    }
+
+    public String highlight(String query, boolean regex, boolean matchCase, boolean wholeWord) {
+        RSyntaxTextArea area = activeArea();
+        if (area == null) return " ";
+        if (query.isEmpty() || regex && !isValidRegex(query)) {
+            clearMarks(area);
+            return query.isEmpty() ? " " : "Invalid regex";
+        }
+        rememberSearch(query, regex, matchCase, wholeWord);
+        SearchContext c = context(query, regex, matchCase, wholeWord, true, null);
+        return matchCount(SearchEngine.markAll(area, c).getMarkedCount());
+    }
+
+    private static boolean isValidRegex(String query) {
+        try {
+            Pattern.compile(query);
+            return true;
+        } catch (PatternSyntaxException ex) {
+            return false;
+        }
+    }
+
+    private static String matchCount(int count) {
+        return count == 1 ? "1 match" : count + " matches";
     }
 
     public void findNext() {
@@ -838,11 +885,10 @@ public class EditorController {
     }
 
     private void repeatFind(boolean forward) {
-        RSyntaxTextArea area = activeArea();
-        if (area == null || lastQuery.isEmpty()) return;
-        SearchResult r =
-                SearchEngine.find(area, context(lastQuery, lastRegex, lastMatchCase, lastWholeWord, forward, null));
-        if (!r.wasFound()) frame.setStatus("Not found: " + lastQuery);
+        if (lastQuery.isEmpty()) return;
+        String result = find(lastQuery, lastRegex, lastMatchCase, lastWholeWord, forward);
+        frame.setStatus(result + ": " + lastQuery);
+        frame.showFindResult(result);
     }
 
     public void useSelectionForFind() {
@@ -873,25 +919,39 @@ public class EditorController {
     public void replaceNext(String query, boolean regex, boolean matchCase, boolean wholeWord, String replacement) {
         RSyntaxTextArea area = activeArea();
         if (area == null || query.isEmpty()) return;
-        SearchEngine.replace(area, context(query, regex, matchCase, wholeWord, true, replacement));
+        try {
+            SearchEngine.replace(area, context(query, regex, matchCase, wholeWord, true, replacement));
+        } catch (IndexOutOfBoundsException | IllegalArgumentException ex) {
+            frame.setStatus("Invalid regex or replacement");
+        }
     }
 
-    public void replaceAll(String query, boolean regex, boolean matchCase, boolean wholeWord, String replacement) {
+    public String replaceAll(String query, boolean regex, boolean matchCase, boolean wholeWord, String replacement) {
         Buffer b = current();
-        if (b == null || query.isEmpty()) return;
-        SearchResult r = SearchEngine.replaceAll(b.getArea(), context(query, regex, matchCase, wholeWord, true, replacement));
-        frame.setStatus("Replaced " + r.getCount() + " occurrence(s)");
-    }
-
-    public void replaceAllInAll(String query, boolean regex, boolean matchCase, boolean wholeWord, String replacement) {
-        if (query.isEmpty()) return;
-        int total = 0;
-        for (Buffer b : buffers) {
+        if (b == null || query.isEmpty()) return " ";
+        try {
             SearchResult r = SearchEngine.replaceAll(b.getArea(),
                     context(query, regex, matchCase, wholeWord, true, replacement));
-            total += r.getCount();
+            return "Replaced " + r.getCount();
+        } catch (IndexOutOfBoundsException | IllegalArgumentException ex) {
+            return "Invalid regex";
+        }
+    }
+
+    public String replaceAllInAll(String query, boolean regex, boolean matchCase, boolean wholeWord,
+                                  String replacement) {
+        if (query.isEmpty()) return " ";
+        int total = 0;
+        try {
+            for (Buffer b : buffers) {
+                total += SearchEngine.replaceAll(b.getArea(),
+                        context(query, regex, matchCase, wholeWord, true, replacement)).getCount();
+            }
+        } catch (IndexOutOfBoundsException | IllegalArgumentException ex) {
+            return "Invalid regex";
         }
         frame.setStatus("Replaced " + total + " occurrence(s) in " + buffers.size() + " document(s)");
+        return "Replaced " + total;
     }
 
     private SearchContext context(String query, boolean regex, boolean matchCase, boolean wholeWord,
@@ -907,20 +967,19 @@ public class EditorController {
         return c;
     }
 
-    public int markAll(String query, boolean regex, boolean matchCase, boolean wholeWord) {
-        RSyntaxTextArea area = activeArea();
-        if (area == null || query.isEmpty()) return 0;
-        rememberSearch(query, regex, matchCase, wholeWord);
-        SearchContext c = context(query, regex, matchCase, wholeWord, true, null);
-        c.setMarkAll(true);
-        SearchResult r = SearchEngine.markAll(area, c);
-        frame.setStatus(r.getMarkedCount() + " match(es)");
-        return r.getMarkedCount();
-    }
-
     public void clearMarks() {
         RSyntaxTextArea area = activeArea();
-        if (area != null) area.clearMarkAllHighlights();
+        if (area != null) clearMarks(area);
+    }
+
+    public void clearMarks(RSyntaxTextArea area) {
+        SearchEngine.markAll(area, new SearchContext());
+        area.clearMarkAllHighlights();
+    }
+
+    public EditorView currentView() {
+        RSyntaxTextArea area = activeArea();
+        return area == null ? null : (EditorView) SwingUtilities.getAncestorOfClass(EditorView.class, area);
     }
 
     private RSyntaxTextArea activeArea() {
@@ -944,6 +1003,10 @@ public class EditorController {
             JOptionPane.showMessageDialog(frame, "Bad regex: " + ex.getMessage());
             return;
         }
+        searchFiles(root, pattern);
+    }
+
+    private void searchFiles(File root, Pattern pattern) {
         frame.setStatus("Searching " + root.getName() + "…");
         new SwingWorker<List<FileSearchService.Match>, Void>() {
             @Override
@@ -955,7 +1018,7 @@ public class EditorController {
             protected void done() {
                 updateStatus();
                 try {
-                    frame.showSearchResults(root, get());
+                    frame.showSearchResults(root, pattern, get(), () -> searchFiles(root, pattern));
                 } catch (InterruptedException | java.util.concurrent.ExecutionException ex) {
                     frame.setStatus("Search failed");
                 }
@@ -1040,10 +1103,24 @@ public class EditorController {
             if (in != null) {
                 Theme.load(in).apply(area);
                 area.setFont(editorFont(fontSize));
+                if (!dark) applyLightColors(area);
             }
         } catch (IOException ignored) {
             // ignore
         }
+    }
+
+    private static void applyLightColors(RSyntaxTextArea area) {
+        area.setCurrentLineHighlightColor(new Color(0xEAF2FD));
+        area.setMarkAllHighlightColor(new Color(0xFFE58A));
+        SyntaxScheme scheme = area.getSyntaxScheme();
+        for (int type : new int[]{TokenTypes.RESERVED_WORD, TokenTypes.RESERVED_WORD_2, TokenTypes.DATA_TYPE}) {
+            scheme.getStyle(type).foreground = new Color(0x5B2C9D);
+        }
+        for (int type : new int[]{TokenTypes.LITERAL_STRING_DOUBLE_QUOTE, TokenTypes.LITERAL_CHAR}) {
+            scheme.getStyle(type).foreground = new Color(0xA8321F);
+        }
+        area.revalidate();
     }
 
     // Querying available font families is an expensive AWT call; cache it once at startup.
@@ -1099,6 +1176,25 @@ public class EditorController {
         updateStatus();
     }
 
+    public void setIndentWithSpaces(boolean spaces) {
+        Buffer b = current();
+        if (b == null) return;
+        b.getArea().setTabsEmulated(spaces);
+        RSyntaxTextArea clone = splitClones.get(b);
+        if (clone != null) clone.setTabsEmulated(spaces);
+        updateStatus();
+        saveSession();
+    }
+
+    /** Follows the file's first indented line, so typing matches what is already there. */
+    private static boolean indentedWithSpaces(String text) {
+        for (String line : text.split("\n")) {
+            if (line.startsWith("\t")) return false;
+            if (line.startsWith("  ")) return true;
+        }
+        return false;
+    }
+
     public void setEol(Eol eol) {
         Buffer b = current();
         if (b == null) return;
@@ -1131,6 +1227,10 @@ public class EditorController {
 
     public int fontSize() {
         return fontSize;
+    }
+
+    public Font editorFont() {
+        return editorFont(fontSize);
     }
 
     public void setFontSize(int size) {
@@ -1184,6 +1284,7 @@ public class EditorController {
         p.setProperty(pre + "bom", String.valueOf(b.isBom()));
         p.setProperty(pre + "dirty", String.valueOf(b.isDirty()));
         p.setProperty(pre + "title", b.getTitle());
+        p.setProperty(pre + "spaces", String.valueOf(b.getArea().getTabsEmulated()));
         p.setProperty(pre + "modified", String.valueOf(b.getDiskModified()));
         if (b.isDirty()) {
             if (b.getBackupName() == null) b.setBackupName(SessionService.newBackupName());
@@ -1246,6 +1347,8 @@ public class EditorController {
         if (restored == null) return;
         String savedSyntax = p.getProperty(pre + "syntax");
         if (savedSyntax != null && !savedSyntax.isEmpty()) restored.setSyntaxStyle(savedSyntax);
+        String spaces = p.getProperty(pre + "spaces");
+        if (spaces != null) restored.getArea().setTabsEmulated(Boolean.parseBoolean(spaces));
         restoreCaret(restored, p.getProperty(pre + "caret", "0"));
     }
 
@@ -1496,12 +1599,13 @@ public class EditorController {
         }
         RSyntaxTextArea second = new ScrollArea((RSyntaxDocument) b.getArea().getDocument());
         configureArea(second);
+        second.setTabsEmulated(b.getArea().getTabsEmulated());
         areaToBuffer.put(second, b);
         splitClones.put(b, second);
         RTextScrollPane scroll = new RTextScrollPane(second);
         enableBookmarks(scroll);
         JTabbedPane st = frame.secondaryTabs();
-        st.addTab(b.displayName(), scroll);
+        st.addTab(b.displayName(), new EditorView(scroll));
         int idx = st.getTabCount() - 1;
         st.setTabComponentAt(idx, cloneTabComponent(b));
         frame.showSecondView(true);
@@ -1543,7 +1647,7 @@ public class EditorController {
 
     private int indexOfArea(JTabbedPane pane, RSyntaxTextArea area) {
         for (int i = 0; i < pane.getTabCount(); i++) {
-            if (pane.getComponentAt(i) instanceof RTextScrollPane sp && area.equals(sp.getTextArea())) return i;
+            if (pane.getComponentAt(i) instanceof EditorView view && area.equals(view.area())) return i;
         }
         return -1;
     }
@@ -1624,13 +1728,13 @@ public class EditorController {
     public void moveToOtherView() {
         Buffer b = current();
         if (b == null) return;
-        boolean inMain = frame.tabs().indexOfComponent(b.getScroll()) >= 0;
+        boolean inMain = frame.tabs().indexOfComponent(b.getView()) >= 0;
         JTabbedPane from = inMain ? frame.tabs() : frame.secondaryTabs();
         JTabbedPane to = inMain ? frame.secondaryTabs() : frame.tabs();
-        int idx = from.indexOfComponent(b.getScroll());
+        int idx = from.indexOfComponent(b.getView());
         if (idx >= 0) from.remove(idx);
-        to.addTab(b.displayName(), b.getScroll());
-        int moved = to.indexOfComponent(b.getScroll());
+        to.addTab(b.displayName(), b.getView());
+        int moved = to.indexOfComponent(b.getView());
         to.setTabComponentAt(moved, tabComponent(b));
         frame.showSecondView(frame.secondaryTabs().getTabCount() > 0);
         if (moved >= 0) to.setSelectedIndex(moved);
@@ -1765,22 +1869,26 @@ public class EditorController {
 
     private void refreshTitle(Buffer b) {
         if (!buffers.contains(b)) return;
-        String shown = (b.isDirty() ? "● " : "") + b.displayName();
+        String name = b.displayName();
         JTabbedPane pane = paneOf(b);
-        int idx = pane.indexOfComponent(b.getScroll());
-        if (idx >= 0) setTabLabel(pane, idx, shown);
+        int idx = pane.indexOfComponent(b.getView());
+        if (idx >= 0) setTabLabel(pane, idx, name, b.isDirty());
         RSyntaxTextArea clone = splitClones.get(b);
         if (clone != null) {
             int ci = indexOfArea(frame.secondaryTabs(), clone);
-            if (ci >= 0) setTabLabel(frame.secondaryTabs(), ci, shown);
+            if (ci >= 0) setTabLabel(frame.secondaryTabs(), ci, name, b.isDirty());
         }
-        if (b.equals(current())) frame.setTitle(shown);
+        if (b.equals(current())) frame.setTitle((b.isDirty() ? "● " : "") + name);
     }
 
-    private void setTabLabel(JTabbedPane pane, int idx, String shown) {
+    private void setTabLabel(JTabbedPane pane, int idx, String name, boolean unsaved) {
         Component comp = pane.getTabComponentAt(idx);
-        if (comp instanceof JPanel panel && panel.getComponent(0) instanceof JLabel label) label.setText(shown);
-        else pane.setTitleAt(idx, shown);
+        if (comp instanceof JPanel panel && panel.getComponent(0) instanceof JLabel label) {
+            label.setText(name);
+            label.setIcon(unsaved ? Widgets.UNSAVED_DOT : null);
+        } else {
+            pane.setTitleAt(idx, name);
+        }
     }
 
     private void updateStatus() {
@@ -1796,11 +1904,9 @@ public class EditorController {
             int line = area.getLineOfOffset(pos);
             int col = pos - area.getLineStartOffset(line);
             int sel = area.getSelectionEnd() - area.getSelectionStart();
-            frame.setStatus(String.format("Ln %d, Col %d   %s   len %d   %s   %s   %s",
-                    line + 1, col + 1, sel > 0 ? "Sel " + sel : "",
-                    area.getDocument().getLength(), b.getEol().name(),
-                    TextCodec.labelFor(b.getCharset(), b.isBom()),
-                    SyntaxResolver.nameFor(b.getSyntaxStyle())));
+            frame.setStatus("Ln " + (line + 1) + ", Col " + (col + 1) + (sel > 0 ? "   Sel " + sel : ""));
+            frame.showDocumentSettings(SyntaxResolver.nameFor(b.getSyntaxStyle()),
+                    TextCodec.labelFor(b.getCharset(), b.isBom()), b.getEol().name(), area.getTabsEmulated());
         } catch (BadLocationException ignored) {
             // ignore
         }
