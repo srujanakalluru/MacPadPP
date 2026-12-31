@@ -8,6 +8,7 @@ import com.sk.macpad.model.Eol;
 import com.sk.macpad.service.FileSearchService;
 import com.sk.macpad.service.SyntaxResolver;
 import com.sk.macpad.service.TextCodec;
+import org.fife.ui.rsyntaxtextarea.RSyntaxTextArea;
 
 import javax.swing.*;
 import java.awt.*;
@@ -96,6 +97,17 @@ public class MainFrame extends JFrame {
             @Override
             public void mouseReleased(MouseEvent e) {
                 maybeTabPopup(e);
+            }
+        });
+        secondaryTabs.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                maybeSecondaryTabPopup(e);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                maybeSecondaryTabPopup(e);
             }
         });
         new DropTarget(tabs, new DropTargetAdapter() {
@@ -281,7 +293,26 @@ public class MainFrame extends JFrame {
         popup.addSeparator();
         popup.add(item("Copy Path", ev -> controller.copyPath()));
         popup.add(item("Reveal in Finder", ev -> controller.revealInFinder()));
+        addCompareItems(popup, ((EditorView) tabs.getComponentAt(idx)).area());
         popup.show(tabs, e.getX(), e.getY());
+    }
+
+    /** Moved and cloned documents only need the compare actions on their tabs. */
+    private void maybeSecondaryTabPopup(MouseEvent e) {
+        if (!e.isPopupTrigger()) return;
+        int idx = secondaryTabs.indexAtLocation(e.getX(), e.getY());
+        if (idx < 0) return;
+        secondaryTabs.setSelectedIndex(idx);
+        JPopupMenu popup = new JPopupMenu();
+        addCompareItems(popup, ((EditorView) secondaryTabs.getComponentAt(idx)).area());
+        popup.show(secondaryTabs, e.getX(), e.getY());
+    }
+
+    /** Appends the compare actions for one document to a context menu. */
+    public void addCompareItems(JPopupMenu popup, RSyntaxTextArea area) {
+        if (popup.getComponentCount() > 0) popup.addSeparator();
+        popup.add(item("Compare with Clipboard", e -> controller.compareWithClipboard(area)));
+        popup.add(item("Compare with File…", e -> controller.compareWithFile(area)));
     }
 
     private record ActionEntry(String name, String shortcut, Runnable action) {}
@@ -333,6 +364,7 @@ public class MainFrame extends JFrame {
                 new ActionEntry("Go to Matching Bracket", "Cmd B", controller::goToMatchingBracket),
                 new ActionEntry("Clear Marks", "", controller::clearMarks),
                 new ActionEntry("Compare with Clipboard", "", controller::compareWithClipboard),
+                new ActionEntry("Compare with File…", "", controller::compareWithFile),
                 new ActionEntry("Compare Files…", "", controller::compareFiles),
                 new ActionEntry("Toggle Bookmark", "Cmd F2", controller::toggleBookmark),
                 new ActionEntry("Next Bookmark", "F2", controller::nextBookmark),
@@ -557,6 +589,7 @@ public class MainFrame extends JFrame {
     private JMenu compareMenu() {
         JMenu compare = new JMenu("Compare");
         compare.add(item("Compare with Clipboard", e -> controller.compareWithClipboard()));
+        compare.add(item("Compare with File…", e -> controller.compareWithFile()));
         compare.add(item("Compare Files…", e -> controller.compareFiles()));
         return compare;
     }

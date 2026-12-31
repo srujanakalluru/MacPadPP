@@ -177,6 +177,7 @@ public class EditorController {
         // A wider left inset reads as a leading space; keep just enough to show the caret.
         area.setMargin(new Insets(10, 2, 10, 14));
         applyThemeTo(area);
+        frame.addCompareItems(area.getPopupMenu(), area);
         area.addFocusListener(new FocusAdapter() {
             @Override
             public void focusGained(FocusEvent e) {
@@ -993,7 +994,11 @@ public class EditorController {
     }
 
     public void compareWithClipboard() {
-        Buffer b = current();
+        compareWithClipboard(activeArea());
+    }
+
+    public void compareWithClipboard(RSyntaxTextArea area) {
+        Buffer b = areaToBuffer.get(area);
         if (b == null) return;
         String clipboard;
         try {
@@ -1004,8 +1009,24 @@ public class EditorController {
                     APP, JOptionPane.ERROR_MESSAGE);
             return;
         }
-        new CompareWindow(frame, b.displayName(), b.getArea().getText(), "Clipboard", clipboard,
-                b.getSyntaxStyle(), this::applyThemeTo).setVisible(true);
+        showComparison(b.displayName(), area.getText(), "Clipboard", clipboard, b.getSyntaxStyle());
+    }
+
+    public void compareWithFile() {
+        compareWithFile(activeArea());
+    }
+
+    public void compareWithFile(RSyntaxTextArea area) {
+        Buffer b = areaToBuffer.get(area);
+        if (b == null) return;
+        File other = chooseFile("Compare " + b.displayName() + " with", currentDir());
+        if (other == null) return;
+        try {
+            showComparison(b.displayName(), area.getText(), other.getName(), readText(other),
+                    b.getSyntaxStyle());
+        } catch (IOException ex) {
+            showCompareError(ex);
+        }
     }
 
     public void compareFiles() {
@@ -1014,13 +1035,26 @@ public class EditorController {
         File second = chooseFile("Compare: second file", first.getParentFile());
         if (second == null) return;
         try {
-            new CompareWindow(frame, first.getName(), TextCodec.decode(Files.readAllBytes(first.toPath())).text(),
-                    second.getName(), TextCodec.decode(Files.readAllBytes(second.toPath())).text(),
-                    SyntaxResolver.forFileName(second.getName()), this::applyThemeTo).setVisible(true);
+            showComparison(first.getName(), readText(first), second.getName(), readText(second),
+                    SyntaxResolver.forFileName(second.getName()));
         } catch (IOException ex) {
-            JOptionPane.showMessageDialog(frame, "Could not compare:\n" + ex.getMessage(),
-                    APP, JOptionPane.ERROR_MESSAGE);
+            showCompareError(ex);
         }
+    }
+
+    private static String readText(File file) throws IOException {
+        return TextCodec.decode(Files.readAllBytes(file.toPath())).text();
+    }
+
+    private void showComparison(String leftName, String leftText, String rightName, String rightText,
+                                String syntaxStyle) {
+        new CompareWindow(frame, leftName, leftText, rightName, rightText, syntaxStyle,
+                this::applyThemeTo).setVisible(true);
+    }
+
+    private void showCompareError(IOException ex) {
+        JOptionPane.showMessageDialog(frame, "Could not compare:\n" + ex.getMessage(),
+                APP, JOptionPane.ERROR_MESSAGE);
     }
 
     private File chooseFile(String title, File directory) {
