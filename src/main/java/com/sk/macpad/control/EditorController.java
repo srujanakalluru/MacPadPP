@@ -7,6 +7,7 @@ import com.sk.macpad.service.FileSearchService;
 import com.sk.macpad.service.SessionService;
 import com.sk.macpad.service.SyntaxResolver;
 import com.sk.macpad.service.TextCodec;
+import com.sk.macpad.ui.CompareWindow;
 import com.sk.macpad.ui.EditorView;
 import com.sk.macpad.ui.MainFrame;
 import com.sk.macpad.ui.Widgets;
@@ -27,7 +28,9 @@ import javax.swing.filechooser.FileSystemView;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.JTextComponent;
 import java.awt.*;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
+import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.event.ActionEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
@@ -987,6 +990,43 @@ public class EditorController {
         if (cur == null) return null;
         if (focusedArea != null && cur.equals(areaToBuffer.get(focusedArea))) return focusedArea;
         return cur.getArea();
+    }
+
+    public void compareWithClipboard() {
+        Buffer b = current();
+        if (b == null) return;
+        String clipboard;
+        try {
+            clipboard = (String) Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .getData(DataFlavor.stringFlavor);
+        } catch (UnsupportedFlavorException | IOException ex) {
+            JOptionPane.showMessageDialog(frame, "The clipboard has no text to compare.",
+                    APP, JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        new CompareWindow(frame, b.displayName(), b.getArea().getText(), "Clipboard", clipboard,
+                b.getSyntaxStyle(), this::applyThemeTo).setVisible(true);
+    }
+
+    public void compareFiles() {
+        File first = chooseFile("Compare: first file", currentDir());
+        if (first == null) return;
+        File second = chooseFile("Compare: second file", first.getParentFile());
+        if (second == null) return;
+        try {
+            new CompareWindow(frame, first.getName(), TextCodec.decode(Files.readAllBytes(first.toPath())).text(),
+                    second.getName(), TextCodec.decode(Files.readAllBytes(second.toPath())).text(),
+                    SyntaxResolver.forFileName(second.getName()), this::applyThemeTo).setVisible(true);
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(frame, "Could not compare:\n" + ex.getMessage(),
+                    APP, JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private File chooseFile(String title, File directory) {
+        JFileChooser fc = new JFileChooser(directory);
+        fc.setDialogTitle(title);
+        return fc.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION ? fc.getSelectedFile() : null;
     }
 
     public void findInFiles() {

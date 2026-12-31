@@ -7,6 +7,7 @@ A Notepad++-style text editor for macOS.
 - Multi-tab editing with session restore, including unsaved buffers
 - Syntax highlighting for ~45 languages, auto-detected and switchable
 - Inline Find/Replace bar: regex, match case, whole word, extended mode (`\n`, `\t`), live match count and highlighting, and Find in Files with results grouped by file
+- Side-by-side compare of the open document with the clipboard, or of any two files, with changed words highlighted
 - Line operations: duplicate, delete, move up/down, join, sort ascending/descending, remove duplicates, trim trailing whitespace
 - Clone a document into a second, side-by-side view (shared text, synced live), or move a tab between views
 - Line bookmarks with toggle and jump-to-next/previous

@@ -332,6 +332,8 @@ public class MainFrame extends JFrame {
                 new ActionEntry("Go to Line…", "Cmd L", controller::goToLine),
                 new ActionEntry("Go to Matching Bracket", "Cmd B", controller::goToMatchingBracket),
                 new ActionEntry("Clear Marks", "", controller::clearMarks),
+                new ActionEntry("Compare with Clipboard", "", controller::compareWithClipboard),
+                new ActionEntry("Compare Files…", "", controller::compareFiles),
                 new ActionEntry("Toggle Bookmark", "Cmd F2", controller::toggleBookmark),
                 new ActionEntry("Next Bookmark", "F2", controller::nextBookmark),
                 new ActionEntry("Previous Bookmark", "Shift F2", controller::previousBookmark),
@@ -450,6 +452,7 @@ public class MainFrame extends JFrame {
         bar.add(fileMenu(mask, shift));
         bar.add(editMenu(mask, shift, alt));
         bar.add(searchMenu(mask, shift));
+        bar.add(compareMenu());
         bar.add(viewMenu(mask));
         bar.add(languageMenu(mask, shift));
         bar.add(encodingMenu());
@@ -549,6 +552,13 @@ public class MainFrame extends JFrame {
         bookmarks.add(itemKs("Previous Bookmark", KeyStroke.getKeyStroke(KeyEvent.VK_F2, shift), e -> controller.previousBookmark()));
         search.add(bookmarks);
         return search;
+    }
+
+    private JMenu compareMenu() {
+        JMenu compare = new JMenu("Compare");
+        compare.add(item("Compare with Clipboard", e -> controller.compareWithClipboard()));
+        compare.add(item("Compare Files…", e -> controller.compareFiles()));
+        return compare;
     }
 
     private JMenu viewMenu(int mask) {

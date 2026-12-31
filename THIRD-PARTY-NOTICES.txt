@@ -254,3 +254,13 @@ Copyright (C) 2019 FormDev Software GmbH
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+
+===============================================================================
+java-diff-utils, version 4.16
+io.github.java-diff-utils:java-diff-utils
+https://github.com/java-diff-utils/java-diff-utils
+License: Apache License, Version 2.0 (Apache-2.0)
+===============================================================================
+
+The Apache License, Version 2.0 is reproduced in full under FlatLaf above.
