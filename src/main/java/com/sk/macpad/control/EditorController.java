@@ -274,6 +274,7 @@ public class EditorController {
             }
         }
         if (!buffers.contains(b)) return;
+        closeComparisons(b);
         removeCloneTab(b);
         JTabbedPane pane = paneOf(b);
         int idx = pane.indexOfComponent(b.getView());
@@ -376,17 +377,22 @@ public class EditorController {
     }
 
     public void openFile(File file) {
+        open(file, null);
+    }
+
+    /** Opens a file without reusing the {@code keep} tab, and returns its buffer, or null on failure. */
+    private Buffer open(File file, Buffer keep) {
         File f = canonical(file);
         for (Buffer b : buffers) {
             if (f.equals(b.getFile())) {
                 selectBuffer(b);
-                return;
+                return b;
             }
         }
         try {
             TextCodec.Decoded d = TextCodec.decode(Files.readAllBytes(f.toPath()));
             Buffer b = reusableBlankBuffer();
-            if (b == null) b = createBuffer(f.getName());
+            if (b == null || b == keep) b = createBuffer(f.getName());
             b.setFile(f);
             b.setCharset(d.charset());
             b.setBom(d.bom());
@@ -402,9 +408,11 @@ public class EditorController {
             refreshTitle(b);
             pushRecent(f.getAbsolutePath());
             updateStatus();
+            return b;
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(frame, "Could not open:\n" + f + "\n" + ex.getMessage(),
                     APP, JOptionPane.ERROR_MESSAGE);
+            return null;
         }
     }
 
@@ -1009,7 +1017,7 @@ public class EditorController {
                     APP, JOptionPane.ERROR_MESSAGE);
             return;
         }
-        showComparison(b.displayName(), area.getText(), "Clipboard", clipboard, b.getSyntaxStyle());
+        showComparison(side(b), clipboardSide(clipboard, b.getSyntaxStyle()));
     }
 
     public void compareWithFile() {
@@ -1019,14 +1027,12 @@ public class EditorController {
     public void compareWithFile(RSyntaxTextArea area) {
         Buffer b = areaToBuffer.get(area);
         if (b == null) return;
-        File other = chooseFile("Compare " + b.displayName() + " with", currentDir());
+        File file = chooseFile("Compare " + b.displayName() + " with", currentDir());
+        if (file == null) return;
+        Buffer other = open(file, b);
         if (other == null) return;
-        try {
-            showComparison(b.displayName(), area.getText(), other.getName(), readText(other),
-                    b.getSyntaxStyle());
-        } catch (IOException ex) {
-            showCompareError(ex);
-        }
+        selectBuffer(b);
+        showComparison(side(b), side(other));
     }
 
     public void compareFiles() {
@@ -1034,27 +1040,47 @@ public class EditorController {
         if (first == null) return;
         File second = chooseFile("Compare: second file", first.getParentFile());
         if (second == null) return;
-        try {
-            showComparison(first.getName(), readText(first), second.getName(), readText(second),
-                    SyntaxResolver.forFileName(second.getName()));
-        } catch (IOException ex) {
-            showCompareError(ex);
+        Buffer left = open(first, null);
+        if (left == null) return;
+        Buffer right = open(second, left);
+        if (right != null) showComparison(side(left), side(right));
+    }
+
+    /** An editor on the tab's own document, so edits in the comparison are edits to the tab. */
+    private CompareWindow.Side side(Buffer b) {
+        RSyntaxTextArea area = new RSyntaxTextArea((RSyntaxDocument) b.getArea().getDocument());
+        applyThemeTo(area);
+        area.setTabSize(4);
+        area.setTabsEmulated(b.getArea().getTabsEmulated());
+        return new CompareWindow.Side(b.displayName(), area, () -> {
+            if (b.isDirty()) save(b, false);
+            saveSession();
+        }, b::isDirty);
+    }
+
+    private CompareWindow.Side clipboardSide(String text, String syntaxStyle) {
+        RSyntaxTextArea area = new RSyntaxTextArea();
+        applyThemeTo(area);
+        area.setTabSize(4);
+        area.setSyntaxEditingStyle(syntaxStyle);
+        area.setText(text.replace("\r\n", "\n").replace('\r', '\n'));
+        area.setCaretPosition(0);
+        area.discardAllEdits();
+        return new CompareWindow.Side("Clipboard", area, () -> { }, () -> false);
+    }
+
+    private void showComparison(CompareWindow.Side left, CompareWindow.Side right) {
+        new CompareWindow(frame, left, right).setVisible(true);
+    }
+
+    /** A comparison cannot outlive a tab it edits. */
+    private void closeComparisons(Buffer b) {
+        for (Window window : Window.getWindows()) {
+            if (window instanceof CompareWindow compare && compare.isDisplayable()
+                    && compare.shows(b.getArea().getDocument())) {
+                compare.dispose();
+            }
         }
-    }
-
-    private static String readText(File file) throws IOException {
-        return TextCodec.decode(Files.readAllBytes(file.toPath())).text();
-    }
-
-    private void showComparison(String leftName, String leftText, String rightName, String rightText,
-                                String syntaxStyle) {
-        new CompareWindow(frame, leftName, leftText, rightName, rightText, syntaxStyle,
-                this::applyThemeTo).setVisible(true);
-    }
-
-    private void showCompareError(IOException ex) {
-        JOptionPane.showMessageDialog(frame, "Could not compare:\n" + ex.getMessage(),
-                APP, JOptionPane.ERROR_MESSAGE);
     }
 
     private File chooseFile(String title, File directory) {

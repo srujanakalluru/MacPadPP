@@ -47,6 +47,26 @@ class LineDiffTest {
     }
 
     @Test
+    void copiedLinesReplaceTheOtherSidesLines() {
+        assertEquals("a\nX\nY\nc", replaced("a\nb\nc", 1, 2, List.of("X", "Y")));
+        assertEquals("a\nc\n", replaced("a\nb\nc\n", 1, 2, List.of()));
+        assertEquals("a\nX\nb", replaced("a\nb", 1, 1, List.of("X")));
+    }
+
+    @Test
+    void copyingAtTheEndKeepsTheFinalNewlineAsItWas() {
+        assertEquals("a\nb", replaced("a", 1, 1, List.of("b")));
+        assertEquals("a\nb\n", replaced("a\n", 1, 1, List.of("b")));
+        assertEquals("a", replaced("a\nb", 1, 2, List.of()));
+        assertEquals("b", replaced("", 0, 0, List.of("b")));
+    }
+
+    private static String replaced(String text, int from, int to, List<String> lines) {
+        LineDiff.Edit edit = LineDiff.replaceLines(text, from, to, lines);
+        return text.substring(0, edit.start()) + edit.text() + text.substring(edit.end());
+    }
+
+    @Test
     void changedWordsAreMarkedWithinALine() {
         LineDiff.Inline inline = LineDiff.inline("int total = 1;", "int count = 1;");
 

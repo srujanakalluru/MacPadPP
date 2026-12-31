@@ -28,6 +28,10 @@ public final class LineDiff {
     public record Inline(List<Span> left, List<Span> right) {
     }
 
+    /** Replaces the characters from {@code start} to {@code end} with {@code text}. */
+    public record Edit(int start, int end, String text) {
+    }
+
     private static final Pattern TOKEN = Pattern.compile("\\w+|\\s+|.", Pattern.UNICODE_CHARACTER_CLASS);
 
     public static List<Row> compare(String left, String right) {
@@ -64,6 +68,34 @@ public final class LineDiff {
         }
         removed.clear();
         added.clear();
+    }
+
+    /** The edit that puts {@code lines} in place of lines {@code from} to {@code to} of a text. */
+    public static Edit replaceLines(String text, int from, int to, List<String> lines) {
+        int start = lineStart(text, from);
+        int end = lineStart(text, to);
+        StringBuilder replacement = new StringBuilder();
+        for (String line : lines) replacement.append(line).append('\n');
+        if (end == text.length() && !text.endsWith("\n")) {
+            // The last line has no newline, so neither may the text that takes its place.
+            if (!replacement.isEmpty()) {
+                replacement.setLength(replacement.length() - 1);
+                if (start == end && start > 0) replacement.insert(0, '\n');
+            } else if (start > 0) {
+                start--;
+            }
+        }
+        return new Edit(start, end, replacement.toString());
+    }
+
+    private static int lineStart(String text, int line) {
+        int start = 0;
+        for (int i = 0; i < line; i++) {
+            int newline = text.indexOf('\n', start);
+            if (newline < 0) return text.length();
+            start = newline + 1;
+        }
+        return start;
     }
 
     /** The parts of two versions of a line that differ, compared word by word. */
